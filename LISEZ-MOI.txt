@@ -1,0 +1,9 @@
+# Mes Courses – Leclerc Coutras
+## Installation et test
+1. Décompresser le ZIP.
+2. Sur ordinateur, ouvrir un terminal dans le dossier et lancer : python -m http.server 8000
+3. Ouvrir http://localhost:8000 dans le navigateur.
+4. Pour installer sur téléphone : héberger le dossier sur un site HTTPS (ou utiliser localhost sur le téléphone pour les tests locaux). Chrome Android : Installer l'application. Safari iPhone : Partager > Sur l'écran d'accueil.
+5. Les données restent dans le stockage local du navigateur. Exporter régulièrement depuis Réglages.
+6. La lecture PDF texte et OCR charge des bibliothèques externes avec Internet ; les PDF scannés doivent être convertis en capture d'écran ou photo. Vérifier systématiquement les lignes du ticket avant validation. Pas de connexion automatique au compte Leclerc.
+7. L'ordre des rayons est indicatif et modifiable.
