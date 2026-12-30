@@ -7,3 +7,5 @@
 5. Les données restent dans le stockage local du navigateur. Exporter régulièrement depuis Réglages.
 6. La lecture PDF texte et OCR charge des bibliothèques externes avec Internet ; les PDF scannés doivent être convertis en capture d'écran ou photo. Vérifier systématiquement les lignes du ticket avant validation. Pas de connexion automatique au compte Leclerc.
 7. L'ordre des rayons est indicatif et modifiable.
+
+Version 1.1.0 : import tickets corrigé et numéro visible en haut à droite.
