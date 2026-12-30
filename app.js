@@ -2,9 +2,9 @@ const $=id=>document.getElementById(id);
 const defaults=['Boulangerie','Fruits et légumes','Boucherie / Volaille','Poissonnerie','Charcuterie / Fromage','Produits frais','Épicerie salée','Épicerie sucrée','Boissons','Surgelés','Hygiène / Beauté','Entretien','Animalerie','Divers'];
 let s={products:[],list:[],receipts:[],rays:defaults,budget:100,monthBudget:400,showDone:false};
 try{Object.assign(s,JSON.parse(localStorage.getItem('courses-coutras')||'{}'))}catch(e){}
-let page='Accueil',edit=null,pending=[],photo='',ocr=null,ticketDate=null,ticketTotal=null;
+let page='Accueil',edit=null,pending=[],photo='',ocr=null,ticketDate=null,ticketTotal=null,ticketGross=null,ticketDiscount=0;
 const selectedProducts=new Set();
-const APP_VERSION='1.3.4';
+const APP_VERSION='1.3.5';
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const money=n=>(+n||0).toLocaleString('fr-FR',{style:'currency',currency:'EUR'});
 const id=()=>crypto.randomUUID?.()||Date.now()+Math.random()+'';
@@ -61,46 +61,53 @@ function addRay(){let r=prompt('Nom du rayon');if(r&&!s.rays.includes(r)){s.rays
 function pick(accept,mode){$('file').accept=accept;$('file').dataset.mode=mode;if(mode==='camera')$('file').setAttribute('capture','environment');else $('file').removeAttribute('capture');$('file').click()}
 $('file').onchange=async e=>{let f=e.target.files[0],mode=e.target.dataset.mode;if(!f)return;if(mode==='backup'){try{let v=JSON.parse(await f.text());if(!v.products||!v.list||!v.receipts||!v.rays)throw Error();if(confirm('Remplacer les données actuelles ?')){s=v;save();render()}}catch{alert('Sauvegarde invalide')}return}try{if(f.type==='application/pdf'){await loadScript('https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js');pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';let doc=await pdfjsLib.getDocument({data:await f.arrayBuffer()}).promise,lines=[];for(let i=1;i<=doc.numPages;i++){let p=await doc.getPage(i),t=await p.getTextContent(),rows={};t.items.forEach(x=>{let y=Math.round(x.transform[5]);(rows[y]??=[]).push(x)});Object.keys(rows).sort((a,b)=>b-a).forEach(y=>lines.push(rows[y].sort((a,b)=>a.transform[4]-b.transform[4]).map(x=>x.str).join(' ')))}$('ticketText').value=lines.join('\n');if(!$('ticketText').value.trim())alert('PDF sans texte. Faites une capture d’écran puis importez-la pour OCR.')}else{ $('scanStatus').textContent='Lecture OCR en cours…';await loadScript('https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js');let result=await Tesseract.recognize(f,'fra+eng');$('ticketText').value=result.data.text;$('scanStatus').textContent='Lecture terminée. Vérifiez le texte.'}}catch(err){alert('Lecture impossible : vérifiez la connexion Internet ou utilisez le texte copié.')}e.target.value='';if($('ticketText').value.trim())parseTicket()};
 function loadScript(src){return new Promise((ok,no)=>{let x=document.createElement('script');x.src=src;x.onload=ok;x.onerror=no;document.head.append(x)})}
+
+function parseLeclerc(text){
+ const rows=text.split(/\r?\n/).map(x=>x.replace(/\s+/g,' ').trim()).filter(Boolean);
+ const num=x=>Math.round(Number(x.replace(',','.'))*100);
+ const amount='([0-9]+[.,][0-9]{2})';
+ let date=null,gross=null,discount=0,paid=null,ray='',carry='',qty=1,unit=null,footer=false,started=false;
+ const articles=[];
+ const dm=rows.find(x=>/^Ticket\s+\d{2}\/\d{2}\/\d{2,4}/i.test(x))?.match(/(\d{2})\/(\d{2})\/(\d{2,4})/);
+ if(dm)date=(dm[3].length===2?'20':'')+dm[3]+'-'+dm[2]+'-'+dm[1];
+ const fallback=rows.find(x=>/caisse|ticket/i.test(x)&&/\d{2}\/\d{2}\/\d{2,4}/.test(x))?.match(/(\d{2})\/(\d{2})\/(\d{2,4})/);
+ if(!date&&fallback)date=(fallback[3].length===2?'20':'')+fallback[3]+'-'+fallback[2]+'-'+fallback[1];
+ const grossRow=rows.find(x=>/^Total\s+\d+\s+articles/i.test(x));
+ const discountRow=rows.find(x=>/^Bon\s+imm[ée]diat/i.test(x));
+ const paidRow=rows.find(x=>/^Reste\s+[àa]\s+payer/i.test(x))||rows.find(x=>/^(?:net|total)\s+[àa]\s+payer/i.test(x));
+ const lastAmount=x=>{const a=x?.match(new RegExp(amount+'\\s*$'));return a?num(a[1]):null};
+ gross=lastAmount(grossRow); discount=lastAmount(discountRow)||0; paid=lastAmount(paidRow);
+ const categories={
+ 'EPICERIE':'Épicerie salée','LIQUIDES':'Boissons','DPH':'Entretien',
+ 'FRUITS ET LEGUMES':'Fruits et légumes','CREMERIE':'Produits frais',
+ 'BOUCHERIE TRADITIONNELLE':'Boucherie / Volaille','POISSONNERIE':'Poissonnerie'
+ };
+ const norm=x=>x.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toUpperCase();
+ for(const line of rows){
+  if(/^Total\s+\d+\s+articles|^Reste\s+[àa]\s+payer|^BONS DE REDUCTION/i.test(line)){footer=true;break;}
+  if(/^>>/.test(line)){started=true;ray=categories[norm(line.replace(/^>>\s*/,''))]||suggestedRay(line);carry='';qty=1;unit=null;continue;}
+  if(footer||/^(?:Bon\s+imm|Amex|CUMUL|Lot\s+LISTE)/i.test(line))continue;
+  const multi=line.match(new RegExp('^([0-9]+(?:[.,][0-9]+)?)\\s*(kg)?\\s*[xX]\\s*'+amount+'\\s*€(?:\\s*\\/\\s*kg)?\\s+'+amount+'\\s+\\d+\\s*$','i'));
+  if(multi&&carry){qty=Number(multi[1].replace(',','.'));unit=num(multi[3]);const price=num(multi[4]);articles.push({name:carry,price:price/100,qty,unit:unit/100,ray:ray||suggestedRay(carry)});carry='';qty=1;unit=null;continue;}
+  const item=line.match(new RegExp('^(.+?)\\s+'+amount+'\\s+\\d{1,2}\\s*$'));
+  if(item){
+   let name=item[1];const price=num(item[2]);
+   if(/^\d+(?:[.,]\d+)?\s*[xX]\s*€?$/.test(name)&&carry){name=carry;carry='';}
+   if(/^(?:TVA|BASE|TAUX|MONTANT)/i.test(name))continue;
+   if(started||! /^(?:Total|Carte|Ticket|Caisse|Date|Leclerc)/i.test(name))articles.push({name,price:price/100,qty,unit:unit===null?null:unit/100,ray:ray||suggestedRay(name)});
+   qty=1;unit=null;continue;
+  }
+  const q=line.match(/^(\d+(?:[.,]\d+)?)\s*[xX]\s*(\d+[.,]\d{2})/i);
+  if(q&&carry){qty=Number(q[1].replace(',','.'));unit=num(q[2]);continue;}
+  if(/^[A-ZÀ-Ü][A-ZÀ-Ü0-9\s'’/().,=+%-]{2,}$/.test(line)&&! /^(?:TOTAL|TVA|CARTE|MAGASIN|LECLERC|TICKET|CAISSE|BONJOUR|MERCI|DATE|ARTICLE|QUANTITE|SOUS.TOTAL|REMISE|BON |SOLDE|MONTANT|NET |A PAYER|REGLEMENT|CREDIT|DEBIT)/i.test(line))carry=line;
+ }
+ return {date,gross:gross===null?null:gross/100,discount:discount/100,paid:paid===null?null:paid/100,articles};
+}
 function parseTicket(){
  const t=$('ticketText').value;if(!t.trim())return alert('Ajoutez le texte du ticket.');
- pending=[];ticketDate=null;ticketTotal=null;
- const rows=t.split('\n').map(x=>x.replace(/\s+/g,' ').trim()).filter(Boolean);
- const num=x=>Number(x.replace(',','.'));
- const amount='(-?\\d+[.,]\\d{2})';
- let carry='',qty=1,unit=null; let fallbackDate=null;
- const meta=/^(?:reste\s+[àa]|amex|1\s+5%|3\s+20%|lot\s+liste|cumul\s+disponible|vous\s+avez|total|sous.total|tva|carte|cb\b|especes|monnaie|remise|bon\b|solde|montant|net\b|[àa]\s+payer|reglement|règlement|credit|debit)/i;
- const datePattern=/\b(\d{2})[\/.-](\d{2})[\/.-](\d{2}|\d{4})\b/;
- const dateISO=d=>{let y=Number(d[3]);if(y<100)y+=2000;let v=new Date(y,Number(d[2])-1,Number(d[1]));return v.getFullYear()===y&&v.getMonth()===Number(d[2])-1&&v.getDate()===Number(d[1])?`${y}-${d[2]}-${d[1]}`:null};
- const explicit=rows.find(l=>/date|ticket|leclerc/i.test(l)&&!meta.test(l)&&datePattern.test(l));
- if(explicit)ticketDate=dateISO(explicit.match(datePattern));
- const payable=rows.find(l=>/^reste\s+[àa]\s+payer/i.test(l))||rows.find(l=>/net\s+[àa]\s+payer|total\s+[àa]\s+payer/i.test(l));
- if(payable){let a=payable.match(/(\d+[.,]\d{2})/);if(a)ticketTotal=num(a[1]);}
- let inFooter=false;
- for(let line of rows){
-  let d=line.match(datePattern);
-  if(d&&!ticketDate&&!meta.test(line)&&!fallbackDate)fallbackDate=dateISO(d);
-  if(/^reste\s+[àa]\s+payer|^amex|^total\s+[àa]\s+payer/i.test(line))inFooter=true;
-  if(inFooter||meta.test(line)){carry='';qty=1;unit=null;continue;}
-  let tm=line.match(new RegExp('\\b(?:TOTAL\\s+(?:A\\s+PAYER|NET|TTC)|NET\\s+A\\s+PAYER|A\\s+PAYER)\\s*[:.]?\\s*'+amount,'i'));
-  if(tm&&ticketTotal===null)ticketTotal=num(tm[1]);
-  if(/^\d+(?:[.,]\d+)?\s*[xX]\s*\d+[.,]\d{2}\s*€?/.test(line)){
-   let q=line.match(/^(\d+(?:[.,]\d+)?)\s*[xX]\s*(\d+[.,]\d{2})/);qty=num(q[1]);unit=num(q[2]);
-  }
-  let m=line.match(new RegExp('^(.*?\\S)\\s+('+amount.slice(1,-1)+')\\s*€?(?:\\s+\\d{1,2})?\\s*$'));
-  if(!m){
-   if(/^[A-ZÀ-Ü][A-ZÀ-Ü0-9\s'’/().-]{2,}$/.test(line)&&!/\b(TOTAL|TVA|CARTE|MAGASIN|LECLERC|TICKET|CAISSE|BONJOUR|MERCI|DATE|ARTICLE|QUANTITE|SOUS.TOTAL|REMISE)\b/i.test(line))carry=line;
-   continue;
-  }
-  let name=m[1].replace(/\.{2,}/g,'').trim(),price=num(m[2]);
-  if(meta.test(name)||/^(?:\d+\s+)?(?:TVA|BASE|TAUX|MONTANT)/i.test(name)){carry='';qty=1;unit=null;continue;}
-  if(/^(TOTAL|SOUS.TOTAL|TVA|CARTE|CB\b|ESPECES|MONNAIE|REMISE|BON |SOLDE|MONTANT|NET |A PAYER|REGLEMENT|CREDIT|DEBIT)/i.test(name)){carry='';qty=1;unit=null;continue}
-  if(/^\d/.test(name)&&carry){name=carry;carry=''}
-  else carry='';
-  if(name.length<2)continue;
-  pending.push({id:id(),name,price,qty,unit,ray:suggestedRay(name),include:true,product:s.products.find(p=>p.name.toUpperCase()===name.toUpperCase())?.id||''});
-  qty=1;unit=null;
- }
- if(!ticketDate)ticketDate=fallbackDate;
+ const result=parseLeclerc(t);
+ ticketDate=result.date;ticketTotal=result.paid;ticketGross=result.gross;ticketDiscount=result.discount;
+ pending=result.articles.map(l=>({...l,id:id(),include:true,product:s.products.find(p=>p.name.toUpperCase()===l.name.toUpperCase())?.id||''}));
  if(!pending.length)return alert('Aucune ligne détectée. Vérifiez le texte extrait du PDF.');
  review();
 }
@@ -109,43 +116,50 @@ function suggestedRay(name){
  const rules=[['Fruits et légumes',/CELERI|ORANGE|PDT |POMME DE TERRE|OIGNON|LIME |BANANE|CAROTTE|POIREAU|SALADE/],['Boucherie / Volaille',/JARRET|VEAU|BOEUF|BŒUF|POULET|PORC|DINDE|AGNEAU|STEAK/],['Poissonnerie',/SAUMON|PAVE |POISSON|CREVETTE|THON FRAIS/],['Produits frais',/BEURRE|RACLETTE|YAOURT|LAIT FRAIS|CREME FRAICHE|CRÈME FRAÎCHE/],['Charcuterie / Fromage',/EMMENTAL|JAMBON|SAUCISSON|FROMAGE/],['Boissons',/BIERE|LEFFE|KARMELIET|CREMANT|LUBERON|AOP .*75CL|AOC .*BALLARIN|SODA|JUS DE FRUIT/],['Entretien',/ESSUIE TOUT|ESSUIE-TOUT|LESSIVE|EPONGE|NETTOYANT/],['Épicerie salée',/TOMATE|PZ CONC|SCE CRUD|PATES|PÂTES|RIZ |CONSERVE/],['Surgelés',/SURGELE|SURGELÉ/],['Hygiène / Beauté',/SHAMPOO|DENTIFRICE|SAVON/],['Animalerie',/CROQUETTE/]];
  for(const [r,re] of rules)if(re.test(n)&&s.rays.includes(r))return r;return s.rays.includes('Divers')?'Divers':s.rays[0];
 }
-function review(){let el=$('review');if(!el)return;el.innerHTML=`<div class="card"><h2>Vérifier avant validation</h2><p class="muted">Corrigez les noms, prix et produits associés. Prix de ligne : total payé pour chaque article. Décochez totaux, TVA et lignes non pertinentes. Saisissez les remises en négatif si vous les incluez.</p>${ticketDate?'Date du ticket : '+ticketDate:''}<label>Date d'achat à vérifier<input type="date" value="${esc(ticketDate||'')}" onchange="ticketDate=this.value||null"></label><p>${pending.length} lignes · Total détecté : ${ticketTotal===null?'non détecté':money(ticketTotal)} · Total sélectionné : ${money(pending.filter(l=>l.include).reduce((a,l)=>a+l.price,0))}</p>${pending.map((l,i)=>`<div class="item"><label><input style="width:auto" type="checkbox" ${l.include?'checked':''} onchange="pending[${i}].include=this.checked"> Inclure</label><input value="${esc(l.name)}" onchange="pending[${i}].name=this.value"><small>Quantité : ${l.qty||1} ${l.unit?' · Prix unitaire : '+money(l.unit):''}</small><input type="number" step=".01" value="${l.price}" onchange="pending[${i}].price=+this.value"><label>Rayon<select onchange="pending[${i}].ray=this.value">${rayOpts(l.ray)}</select></label><select onchange="pending[${i}].product=this.value"><option value="">Nouveau produit / ligne libre</option>${s.products.map(p=>`<option value="${p.id}" ${l.product===p.id?'selected':''}>${esc(p.name)}</option>`).join('')}</select></div>`).join('')}<button onclick="validateTicket()">Valider le ticket</button></div>`}
-function validateTicket(){if(!ticketDate){alert('Renseignez la date d’achat avant validation.');return}if(ticketTotal===null){alert('Montant à payer non détecté. Vérifiez le ticket avant validation.');return}let lines=pending.filter(l=>l.include),total=Math.round(lines.reduce((a,l)=>a+l.price,0)*100)/100;if(!lines.length)return alert('Aucune ligne sélectionnée');if(ticketTotal!==null&&Math.abs(ticketTotal-total)>0.01&&!confirm('Attention : total sélectionné '+money(total)+' différent du total détecté '+money(ticketTotal)+'. Enregistrer quand même ?'))return;if(s.receipts.some(r=>r.total===total&&JSON.stringify(r.lines.map(l=>l.name))===JSON.stringify(lines.map(l=>l.name)))&&!confirm('Ticket identique déjà présent. Continuer ?'))return;for(let l of lines){let p=s.products.find(x=>x.id===l.product);if(!p&&l.price>=0){p={id:id(),name:l.name,brand:'',ray:l.ray||suggestedRay(l.name),aisle:'',price:l.unit||l.price,barcode:'',photo:'',history:[]};s.products.push(p);l.product=p.id;}if(p&&l.price>=0){p.history.push({date:ticketDate||new Date().toISOString().slice(0,10),old:p.price,price:l.unit||l.price});p.price=l.unit||l.price}}s.receipts.push({id:id(),date:ticketDate||new Date().toISOString().slice(0,10),total,lines});pending=[];if(save()){render();alert('Ticket enregistré. Les produits sont disponibles dans Produits et peuvent être ajoutés à la liste de courses.')}}
-function showReceipt(k){let r=s.receipts.find(x=>x.id===k);dialog('Ticket du '+r.date,`<p>${r.lines.map(l=>esc(l.name)+' — '+money(l.price)).join('<br>')}</p><b>${money(r.total)}</b>`,()=>{})}
+
+const cents=n=>Math.round(Number(n)*100);
+function selectedGross(){return pending.filter(l=>l.include).reduce((a,l)=>a+cents(l.price),0);}
+function refreshTicketTotals(){const e=$('ticketTotals');if(!e)return;const gross=selectedGross(),discount=cents(ticketDiscount),paid=cents(ticketTotal);const ok=gross===cents(ticketGross)&&gross-discount===paid;e.textContent='Articles sélectionnés : '+money(gross/100)+' · Total ticket : '+(ticketGross===null?'non détecté':money(ticketGross))+' · Remise : '+money(ticketDiscount)+' · À payer : '+(ticketTotal===null?'non détecté':money(ticketTotal))+' · Calcul : '+money((gross-discount)/100)+(ok?' ✓':' — écart à vérifier');}
+function review(){let el=$('review');if(!el)return;el.innerHTML=`<div class="card"><h2>Vérifier avant validation</h2><p class="muted">Les remises sont séparées des articles. Vérifiez les rayons, quantités et prix avant d’enregistrer.</p><label>Date d'achat<input type="date" value="${esc(ticketDate||'')}" onchange="ticketDate=this.value||null"></label><label>Total des articles (€)<input type="number" step=".01" value="${ticketGross??''}" onchange="ticketGross=this.value===''?null:+this.value;refreshTicketTotals()"></label><label>Remise (€)<input type="number" min="0" step=".01" value="${ticketDiscount}" onchange="ticketDiscount=+this.value;refreshTicketTotals()"></label><label>Montant payé (€)<input type="number" min="0" step=".01" value="${ticketTotal??''}" onchange="ticketTotal=this.value===''?null:+this.value;refreshTicketTotals()"></label><p id="ticketTotals" role="status"></p>${pending.map((l,i)=>`<div class="item"><label><input style="width:auto" type="checkbox" ${l.include?'checked':''} onchange="pending[${i}].include=this.checked;refreshTicketTotals()"> Inclure</label><input value="${esc(l.name)}" onchange="pending[${i}].name=this.value"><small>Quantité : ${l.qty||1} ${l.unit?' · Prix unitaire : '+money(l.unit):''}</small><label>Prix de ligne (€)<input type="number" step=".01" value="${l.price}" onchange="pending[${i}].price=+this.value;refreshTicketTotals()"></label><label>Rayon<select onchange="pending[${i}].ray=this.value">${rayOpts(l.ray)}</select></label><select onchange="pending[${i}].product=this.value"><option value="">Nouveau produit / ligne libre</option>${s.products.map(p=>`<option value="${p.id}" ${l.product===p.id?'selected':''}>${esc(p.name)}</option>`).join('')}</select></div>`).join('')}<button onclick="validateTicket()">Valider le ticket</button></div>`;refreshTicketTotals();}
+function validateTicket(){
+ if(!ticketDate||ticketTotal===null||ticketGross===null){alert('Renseignez la date, le total des articles et le montant payé.');return;}
+ let lines=pending.filter(l=>l.include),gross=selectedGross(),discount=cents(ticketDiscount),paid=cents(ticketTotal);
+ if(!lines.length||discount<0)return alert('Vérifiez les lignes et la remise.');
+ if(gross!==cents(ticketGross)||gross-discount!==paid){alert('Les montants ne correspondent pas. Corrigez le ticket avant validation.');return;}
+ if(s.receipts.some(r=>r.date===ticketDate&&cents(r.total)===paid&&JSON.stringify(r.lines.map(l=>l.name))===JSON.stringify(lines.map(l=>l.name)))&&!confirm('Ticket identique déjà présent. Continuer ?'))return;
+ const previous=JSON.stringify(s);
+ for(let l of lines){let p=s.products.find(x=>x.id===l.product);if(!p&&l.price>=0){p={id:id(),name:l.name,brand:'',ray:l.ray||suggestedRay(l.name),aisle:'',price:l.unit||l.price,barcode:'',photo:'',history:[]};s.products.push(p);l.product=p.id;}if(p&&l.price>=0){p.history??=[];p.history.push({date:ticketDate,old:p.price,price:l.unit||l.price});p.price=l.unit||l.price;p.ray=l.ray||p.ray;}}
+ s.receipts.push({id:id(),date:ticketDate,total:paid/100,gross:gross/100,discount:discount/100,lines:lines.map(l=>({...l}))});
+ if(!save()){s=JSON.parse(previous);return;}pending=[];render();alert('Ticket enregistré. Les produits sont disponibles dans Produits et peuvent être ajoutés à la liste de courses.');
+}
+function showReceipt(k){let r=s.receipts.find(x=>x.id===k);dialog('Ticket du '+r.date,`<p>${r.lines.map(l=>esc(l.name)+' — '+money(l.price)).join('<br>')}</p>${r.gross!==undefined?`<p>Articles : ${money(r.gross)} · Remise : − ${money(r.discount)}</p>`:''}<b>Payé : ${money(r.total)}</b>`,()=>{})}
 function exportData(){let a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(s)],{type:'application/json'}));a.download='mes-courses-sauvegarde.json';a.click();URL.revokeObjectURL(a.href)}
-let updateReg=null, updateWorker=null, updateRegistration=null, remoteVersion=null;
-const workerURL=new URL('./sw.js',document.baseURI).href;
+
+let updateReg=null, updateWorker=null, remoteVersion=null;
+const workerURL=new URL('./sw-v1.3.5.js',document.baseURI).href;
 const workerScope=new URL('./',workerURL).pathname;
 const versionURL=new URL('./version.json',document.baseURI).href;
 function updateUI(){if(page!=='Réglages')return;const b=$('applyUpdate');if(b)b.style.display=(updateWorker||remoteVersion)?'block':'none';}
 function updateMessage(msg){if(page==='Réglages'&&$('updateStatus'))$('updateStatus').textContent=msg;}
-function readyWorker(w){updateWorker=w;updateMessage('Nouvelle version téléchargée. Prête à installer.');updateUI();}
+function readyWorker(w){updateWorker=w;updateUI();}
 function watchWorker(w){if(!w)return;if(w.state==='installed'&&navigator.serviceWorker.controller)readyWorker(w);w.addEventListener('statechange',()=>{if(w.state==='installed'&&navigator.serviceWorker.controller)readyWorker(w);});}
-function registerUpdater(force=false){if(updateRegistration&&!force)return updateRegistration;const p=navigator.serviceWorker.register(workerURL,{scope:workerScope,updateViaCache:'none'}).then(r=>{updateReg=r;if(r.waiting&&navigator.serviceWorker.controller)readyWorker(r.waiting);watchWorker(r.installing);r.addEventListener('updatefound',()=>watchWorker(r.installing));return r;});updateRegistration=p;p.catch(()=>{if(updateRegistration===p)updateRegistration=null;});return p;}
+async function registerUpdater(){if(!('serviceWorker' in navigator))return null;const r=await navigator.serviceWorker.register(workerURL,{scope:workerScope,updateViaCache:'none'});updateReg=r;if(r.waiting&&navigator.serviceWorker.controller)readyWorker(r.waiting);watchWorker(r.installing);r.addEventListener('updatefound',()=>watchWorker(r.installing));return r;}
 async function checkForUpdate(){
- if(!navigator.onLine){updateMessage('Appareil hors ligne.');return;}
- updateMessage('Recherche en cours…');
+ updateMessage('Recherche de la version publiée…');
  try{
-  const res=await fetch(versionURL,{cache:'no-store'});
-  if(!res.ok)throw new Error('HTTP '+res.status);
-  const v=await res.json();
-  if(!/^\d+\.\d+\.\d+$/.test(v.version))throw new Error('Version distante invalide');
-  remoteVersion=v.version!==APP_VERSION?v.version:null;updateUI();
- }catch(e){updateMessage('Vérification de la version impossible : '+e.message);return;}
- if(!('serviceWorker' in navigator)){updateMessage(remoteVersion?'Version '+remoteVersion+' disponible. Rechargez la page.':'Version à jour (service hors ligne indisponible).');return;}
- try{
-  let r=await registerUpdater();
-  if(!r.active&&!r.installing&&!r.waiting){
-   // Répare l’enregistrement vide rencontré sur Safari.
-   await r.unregister();updateRegistration=null;updateReg=null;
-   r=await registerUpdater(true);
-  }
-  if(r.active||r.installing||r.waiting)await r.update();
-  if(r.waiting&&navigator.serviceWorker.controller)readyWorker(r.waiting);
-  else if(r.installing){watchWorker(r.installing);updateMessage('Téléchargement de la mise à jour…');}
-  else updateMessage(remoteVersion?'Version '+remoteVersion+' disponible. Rechargez la page.':(r.active?'Application à jour (v'+APP_VERSION+').':'Version v'+APP_VERSION+' publiée. Service hors ligne en cours d’activation.'));
- }catch(e){updateMessage(remoteVersion?'Version '+remoteVersion+' disponible. Rechargez la page.':'Version v'+APP_VERSION+' publiée. Service hors ligne indisponible : '+e.name+' — '+e.message);}
+  const res=await fetch(versionURL+'?check='+Date.now(),{cache:'no-store'});
+  if(!res.ok)throw Error('HTTP '+res.status);
+  const v=await res.json();if(!/^\d+\.\d+\.\d+$/.test(v.version))throw Error('Format de version invalide');
+  const remote=v.version.split('.').map(Number),local=APP_VERSION.split('.').map(Number);let cmp=0;for(let i=0;i<3;i++){if(remote[i]!==local[i]){cmp=remote[i]-local[i];break;}}remoteVersion=cmp>0?v.version:null;updateUI();
+ }catch(e){updateMessage('Impossible de vérifier GitHub : '+e.message);return;}
+ let offline='Service hors ligne non vérifié.';
+ try{const r=await registerUpdater();if(r){if(r.active||r.installing||r.waiting){await r.update();offline='Service hors ligne enregistré.';}else offline='Service hors ligne en cours d’activation.';if(r.waiting&&navigator.serviceWorker.controller)readyWorker(r.waiting);}}catch(e){offline='Service hors ligne indisponible : '+e.message;}
+ updateMessage((remoteVersion?'Nouvelle version v'+remoteVersion+' disponible.':'Application à jour (v'+APP_VERSION+').')+' '+offline);
 }
-function applyUpdate(){if(updateWorker){updateMessage('Installation en cours…');updateWorker.postMessage({type:'SKIP_WAITING'});}else if(remoteVersion){location.reload();}else checkForUpdate();}
+function applyUpdate(){
+ if(updateWorker){updateMessage('Installation en cours…');updateWorker.postMessage({type:'SKIP_WAITING'});setTimeout(()=>location.reload(),1500);}
+ else if(remoteVersion){location.reload();}
+ else checkForUpdate();
+}
 render();
 if('serviceWorker' in navigator){let reloaded=false;navigator.serviceWorker.addEventListener('controllerchange',()=>{if(!reloaded){reloaded=true;location.reload();}});registerUpdater().catch(()=>{});}
