@@ -4,7 +4,7 @@ let s={products:[],list:[],receipts:[],rays:defaults,budget:100,monthBudget:400,
 try{Object.assign(s,JSON.parse(localStorage.getItem('courses-coutras')||'{}'))}catch(e){}
 let page='Accueil',edit=null,pending=[],photo='',ocr=null,ticketDate=null,ticketTotal=null,ticketGross=null,ticketDiscount=0;
 const selectedProducts=new Set();
-const APP_VERSION='1.3.5';
+const APP_VERSION='1.3.6';
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const money=n=>(+n||0).toLocaleString('fr-FR',{style:'currency',currency:'EUR'});
 const id=()=>crypto.randomUUID?.()||Date.now()+Math.random()+'';
@@ -136,7 +136,7 @@ function showReceipt(k){let r=s.receipts.find(x=>x.id===k);dialog('Ticket du '+r
 function exportData(){let a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(s)],{type:'application/json'}));a.download='mes-courses-sauvegarde.json';a.click();URL.revokeObjectURL(a.href)}
 
 let updateReg=null, updateWorker=null, remoteVersion=null;
-const workerURL=new URL('./sw-v1.3.5.js',document.baseURI).href;
+const workerURL=new URL('./sw.js',document.baseURI).href;
 const workerScope=new URL('./',workerURL).pathname;
 const versionURL=new URL('./version.json',document.baseURI).href;
 function updateUI(){if(page!=='Réglages')return;const b=$('applyUpdate');if(b)b.style.display=(updateWorker||remoteVersion)?'block':'none';}
@@ -153,8 +153,13 @@ async function checkForUpdate(){
   const remote=v.version.split('.').map(Number),local=APP_VERSION.split('.').map(Number);let cmp=0;for(let i=0;i<3;i++){if(remote[i]!==local[i]){cmp=remote[i]-local[i];break;}}remoteVersion=cmp>0?v.version:null;updateUI();
  }catch(e){updateMessage('Impossible de vérifier GitHub : '+e.message);return;}
  let offline='Service hors ligne non vérifié.';
- try{const r=await registerUpdater();if(r){if(r.active||r.installing||r.waiting){await r.update();offline='Service hors ligne enregistré.';}else offline='Service hors ligne en cours d’activation.';if(r.waiting&&navigator.serviceWorker.controller)readyWorker(r.waiting);}}catch(e){offline='Service hors ligne indisponible : '+e.message;}
+ try{const r=await registerUpdater();if(r){if(r.active&&!r.installing){await r.update();offline='Service hors ligne enregistré.';}else offline='Service hors ligne en cours d’activation.';if(r.waiting&&navigator.serviceWorker.controller)readyWorker(r.waiting);}}catch(e){offline='Service hors ligne indisponible : '+e.message+'.'+await missingFiles();}
  updateMessage((remoteVersion?'Nouvelle version v'+remoteVersion+' disponible.':'Application à jour (v'+APP_VERSION+').')+' '+offline);
+}
+async function missingFiles(){
+ const files=['index.html','style.css','app.js','sw.js','manifest.json','icons/icon-192.png','icons/icon-512.png'],bad=[];
+ for(const f of files){try{const r=await fetch(new URL(f,document.baseURI).href+'?check='+Date.now(),{cache:'no-store'});if(!r.ok)bad.push(f+' ('+r.status+')');}catch(e){bad.push(f+' (réseau)');}}
+ return bad.length?' Fichiers introuvables : '+bad.join(', '):'';
 }
 function applyUpdate(){
  if(updateWorker){updateMessage('Installation en cours…');updateWorker.postMessage({type:'SKIP_WAITING'});setTimeout(()=>location.reload(),1500);}
