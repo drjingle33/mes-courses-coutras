@@ -4,7 +4,7 @@ let s={products:[],list:[],receipts:[],rays:defaults,budget:100,monthBudget:400,
 try{Object.assign(s,JSON.parse(localStorage.getItem('courses-coutras')||'{}'))}catch(e){}
 let page='Accueil',edit=null,pending=[],photo='',ocr=null,ticketDate=null,ticketTotal=null;
 const selectedProducts=new Set();
-const APP_VERSION='1.3.2';
+const APP_VERSION='1.3.3';
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const money=n=>(+n||0).toLocaleString('fr-FR',{style:'currency',currency:'EUR'});
 const id=()=>crypto.randomUUID?.()||Date.now()+Math.random()+'';
@@ -113,15 +113,39 @@ function review(){let el=$('review');if(!el)return;el.innerHTML=`<div class="car
 function validateTicket(){if(!ticketDate){alert('Renseignez la date d’achat avant validation.');return}if(ticketTotal===null){alert('Montant à payer non détecté. Vérifiez le ticket avant validation.');return}let lines=pending.filter(l=>l.include),total=Math.round(lines.reduce((a,l)=>a+l.price,0)*100)/100;if(!lines.length)return alert('Aucune ligne sélectionnée');if(ticketTotal!==null&&Math.abs(ticketTotal-total)>0.01&&!confirm('Attention : total sélectionné '+money(total)+' différent du total détecté '+money(ticketTotal)+'. Enregistrer quand même ?'))return;if(s.receipts.some(r=>r.total===total&&JSON.stringify(r.lines.map(l=>l.name))===JSON.stringify(lines.map(l=>l.name)))&&!confirm('Ticket identique déjà présent. Continuer ?'))return;for(let l of lines){let p=s.products.find(x=>x.id===l.product);if(!p&&l.price>=0){p={id:id(),name:l.name,brand:'',ray:l.ray||suggestedRay(l.name),aisle:'',price:l.unit||l.price,barcode:'',photo:'',history:[]};s.products.push(p);l.product=p.id;}if(p&&l.price>=0){p.history.push({date:ticketDate||new Date().toISOString().slice(0,10),old:p.price,price:l.unit||l.price});p.price=l.unit||l.price}}s.receipts.push({id:id(),date:ticketDate||new Date().toISOString().slice(0,10),total,lines});pending=[];if(save()){render();alert('Ticket enregistré. Les produits sont disponibles dans Produits et peuvent être ajoutés à la liste de courses.')}}
 function showReceipt(k){let r=s.receipts.find(x=>x.id===k);dialog('Ticket du '+r.date,`<p>${r.lines.map(l=>esc(l.name)+' — '+money(l.price)).join('<br>')}</p><b>${money(r.total)}</b>`,()=>{})}
 function exportData(){let a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(s)],{type:'application/json'}));a.download='mes-courses-sauvegarde.json';a.click();URL.revokeObjectURL(a.href)}
-let updateReg=null, updateWorker=null, updateRegistration=null;
+let updateReg=null, updateWorker=null, updateRegistration=null, remoteVersion=null;
 const workerURL=new URL('./sw.js',document.baseURI).href;
-const workerScope=new URL('./',workerURL).href;
-function updateUI(){if(page!=='Réglages')return;let b=$('applyUpdate');if(b)b.style.display=updateWorker?'block':'none';}
+const workerScope=new URL('./',workerURL).pathname;
+const versionURL=new URL('./version.json',document.baseURI).href;
+function updateUI(){if(page!=='Réglages')return;const b=$('applyUpdate');if(b)b.style.display=(updateWorker||remoteVersion)?'block':'none';}
 function updateMessage(msg){if(page==='Réglages'&&$('updateStatus'))$('updateStatus').textContent=msg;}
 function readyWorker(w){updateWorker=w;updateMessage('Nouvelle version téléchargée. Prête à installer.');updateUI();}
-function watchWorker(w){if(!w)return;if(w.state==='installed'&&navigator.serviceWorker.controller)readyWorker(w);w.addEventListener('statechange',()=>{if(w.state==='installed'&&navigator.serviceWorker.controller)readyWorker(w);else if(w.state==='redundant')updateMessage('La nouvelle version n’a pas pu être activée. Réessayez.');});}
-async function registerUpdater(){if(updateRegistration)return updateRegistration;updateRegistration=navigator.serviceWorker.register(workerURL,{scope:new URL(workerScope).pathname,updateViaCache:'none'}).then(r=>{updateReg=r;if(r.waiting&&navigator.serviceWorker.controller)readyWorker(r.waiting);watchWorker(r.installing);r.addEventListener('updatefound',()=>watchWorker(r.installing));return r;}).catch(e=>{updateRegistration=null;throw e;});return updateRegistration;}
-async function checkForUpdate(){if(!('serviceWorker' in navigator)){updateMessage('Mise à jour non disponible dans ce navigateur.');return;}try{updateMessage('Recherche en cours…');const r=updateReg||await registerUpdater();if(!r)throw new Error('Enregistrement indisponible');await r.update();if(r.waiting&&navigator.serviceWorker.controller)readyWorker(r.waiting);else if(r.installing){watchWorker(r.installing);updateMessage('Téléchargement de la mise à jour…');}else updateMessage('Aucune nouvelle version détectée.');}catch(e){updateMessage('Vérification impossible ('+(e.name||'erreur')+' : '+(e.message||'détail indisponible')+'. Réessayez en ligne.');}}
-function applyUpdate(){if(!updateWorker){checkForUpdate();return;}updateMessage('Installation en cours…');updateWorker.postMessage({type:'SKIP_WAITING'});}
+function watchWorker(w){if(!w)return;if(w.state==='installed'&&navigator.serviceWorker.controller)readyWorker(w);w.addEventListener('statechange',()=>{if(w.state==='installed'&&navigator.serviceWorker.controller)readyWorker(w);});}
+function registerUpdater(force=false){if(updateRegistration&&!force)return updateRegistration;const p=navigator.serviceWorker.register(workerURL,{scope:workerScope,updateViaCache:'none'}).then(r=>{updateReg=r;if(r.waiting&&navigator.serviceWorker.controller)readyWorker(r.waiting);watchWorker(r.installing);r.addEventListener('updatefound',()=>watchWorker(r.installing));return r;});updateRegistration=p;p.catch(()=>{if(updateRegistration===p)updateRegistration=null;});return p;}
+async function checkForUpdate(){
+ if(!navigator.onLine){updateMessage('Appareil hors ligne.');return;}
+ updateMessage('Recherche en cours…');
+ try{
+  const res=await fetch(versionURL,{cache:'no-store'});
+  if(!res.ok)throw new Error('HTTP '+res.status);
+  const v=await res.json();
+  if(!/^\\d+\\.\\d+\\.\\d+$/.test(v.version))throw new Error('Version distante invalide');
+  remoteVersion=v.version!==APP_VERSION?v.version:null;updateUI();
+ }catch(e){updateMessage('Impossible de joindre le fichier de version : '+e.message);return;}
+ if(!('serviceWorker' in navigator)){updateMessage(remoteVersion?'Version '+remoteVersion+' disponible. Rechargez la page.':'Version à jour (service hors ligne indisponible).');return;}
+ try{
+  let r=await registerUpdater();
+  if(!r.active&&!r.installing&&!r.waiting){
+   // Répare l’enregistrement vide rencontré sur Safari.
+   await r.unregister();updateRegistration=null;updateReg=null;
+   r=await registerUpdater(true);
+  }
+  if(r.active||r.installing||r.waiting)await r.update();
+  if(r.waiting&&navigator.serviceWorker.controller)readyWorker(r.waiting);
+  else if(r.installing){watchWorker(r.installing);updateMessage('Téléchargement de la mise à jour…');}
+  else updateMessage(remoteVersion?'Version '+remoteVersion+' disponible. Rechargez la page.':(r.active?'Application à jour (v'+APP_VERSION+').':'Version v'+APP_VERSION+' publiée. Service hors ligne en cours d’activation.'));
+ }catch(e){updateMessage(remoteVersion?'Version '+remoteVersion+' disponible. Rechargez la page.':'Version v'+APP_VERSION+' publiée. Service hors ligne indisponible : '+e.name+' — '+e.message);}
+}
+function applyUpdate(){if(updateWorker){updateMessage('Installation en cours…');updateWorker.postMessage({type:'SKIP_WAITING'});}else if(remoteVersion){location.reload();}else checkForUpdate();}
 render();
 if('serviceWorker' in navigator){let reloaded=false;navigator.serviceWorker.addEventListener('controllerchange',()=>{if(!reloaded){reloaded=true;location.reload();}});registerUpdater().catch(()=>{});}
