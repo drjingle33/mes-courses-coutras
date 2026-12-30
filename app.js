@@ -4,7 +4,7 @@ let s={products:[],list:[],receipts:[],rays:defaults,budget:100,monthBudget:400,
 try{Object.assign(s,JSON.parse(localStorage.getItem('courses-coutras')||'{}'))}catch(e){}
 let page='Accueil',edit=null,pending=[],photo='',ocr=null,ticketDate=null,ticketTotal=null;
 const selectedProducts=new Set();
-const APP_VERSION='1.3.3';
+const APP_VERSION='1.3.4';
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const money=n=>(+n||0).toLocaleString('fr-FR',{style:'currency',currency:'EUR'});
 const id=()=>crypto.randomUUID?.()||Date.now()+Math.random()+'';
@@ -129,9 +129,9 @@ async function checkForUpdate(){
   const res=await fetch(versionURL,{cache:'no-store'});
   if(!res.ok)throw new Error('HTTP '+res.status);
   const v=await res.json();
-  if(!/^\\d+\\.\\d+\\.\\d+$/.test(v.version))throw new Error('Version distante invalide');
+  if(!/^\d+\.\d+\.\d+$/.test(v.version))throw new Error('Version distante invalide');
   remoteVersion=v.version!==APP_VERSION?v.version:null;updateUI();
- }catch(e){updateMessage('Impossible de joindre le fichier de version : '+e.message);return;}
+ }catch(e){updateMessage('Vérification de la version impossible : '+e.message);return;}
  if(!('serviceWorker' in navigator)){updateMessage(remoteVersion?'Version '+remoteVersion+' disponible. Rechargez la page.':'Version à jour (service hors ligne indisponible).');return;}
  try{
   let r=await registerUpdater();
