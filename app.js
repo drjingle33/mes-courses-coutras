@@ -45,7 +45,7 @@ function qty(k,d){let i=s.list.find(x=>x.id===k);i.qty=Math.max(1,i.qty+d);save(
 function removeItem(k){s.list=s.list.filter(i=>i.id!==k);save();render()}
 function newList(){if(s.list.length&&!confirm('Effacer la liste actuelle ? Les produits et tickets restent enregistrés.'))return;s.list=[];s.showDone=false;save();render()}
 function dialog(title,content,fn){$('ft').textContent=title;$('fields').innerHTML=content;$('form').onsubmit=e=>{e.preventDefault();fn(new FormData(e.target));dlg.close();render()};dlg.showModal()}
-function openAdd(){if(!s.products.length){openProduct();return}dialog('Ajouter aux courses',`<label>Produit<select name="product">${s.products.map(p=>`<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select></label>${field('Quantité','qty',1,'number')}`,f=>{let k=f.get('product'),q=Math.max(1,+f.get('qty')||1),i=s.list.find(x=>x.product===k);if(i){i.qty+=q;i.done=false}else s.list.push({id:id(),product:k,qty:q,done:false});save()})}
+function openAdd(){if(!s.products.length){openProduct();return}dialog('Ajouter aux courses',`<label>Produit<select name="product">${s.rays.map(r=>`<optgroup label="${esc(r)}">${s.products.filter(p=>p.ray===r).map(p=>`<option value="${p.id}">${esc(p.name)}</option>`).join('')}</optgroup>`).join('')}</select></label>${field('Quantité','qty',1,'number')}`,f=>{let k=f.get('product'),q=Math.max(1,+f.get('qty')||1),i=s.list.find(x=>x.product===k);if(i){i.qty+=q;i.done=false}else s.list.push({id:id(),product:k,qty:q,done:false});save()})}
 function openProduct(k){let p=s.products.find(x=>x.id===k)||{};photo=p.photo||'';dialog(k?'Modifier le produit':'Nouveau produit',`${field('Nom','name',p.name)}${field('Marque','brand',p.brand)}<label>Rayon<select name="ray">${rayOpts(p.ray)}</select></label>${field('Allée / emplacement','aisle',p.aisle)}${field('Prix (€)','price',p.price||0,'number')}${field('Code-barres','barcode',p.barcode)}<label>Photo<input type="file" accept="image/*" capture="environment" onchange="readPhoto(this.files[0])"></label>`,f=>{let name=String(f.get('name')).trim();if(!name){alert('Nom requis');return}let v={id:k||id(),name,brand:f.get('brand'),ray:f.get('ray'),aisle:f.get('aisle'),price:+f.get('price'),barcode:f.get('barcode'),photo,history:p.history||[]};if(k)s.products=s.products.map(x=>x.id===k?v:x);else s.products.push(v);save()})}
 function readPhoto(f){if(!f)return;let u=URL.createObjectURL(f),im=new Image;im.onload=()=>{let c=document.createElement('canvas'),scale=Math.min(1,600/Math.max(im.width,im.height));c.width=im.width*scale;c.height=im.height*scale;c.getContext('2d').drawImage(im,0,0,c.width,c.height);photo=c.toDataURL('image/jpeg',.72);URL.revokeObjectURL(u)};im.src=u}
 function filterProducts(){let q=($('search')?.value||'').toLowerCase();$('products').innerHTML=s.products.filter(p=>(p.name+' '+p.brand+' '+p.barcode).toLowerCase().includes(q)).map(p=>`<div class="card"><div class="row">${pic(p)}<div class="grow"><b>${esc(p.name)}</b><div class="muted">${esc(p.brand)} · ${esc(p.ray)} ${esc(p.aisle)}</div></div><b>${money(p.price)}</b></div><div class="tools"><button class="secondary" onclick="openProduct('${p.id}')">Modifier</button><button onclick="quickAdd('${p.id}')">＋ Liste</button></div></div>`).join('')||'<div class="card">Aucun produit.</div>'}
@@ -62,12 +62,22 @@ function parseTicket(){
  const rows=t.split('\n').map(x=>x.replace(/\s+/g,' ').trim()).filter(Boolean);
  const num=x=>Number(x.replace(',','.'));
  const amount='(-?\\d+[.,]\\d{2})';
- let carry='',qty=1,unit=null;
+ let carry='',qty=1,unit=null; let fallbackDate=null;
+ const meta=/^(?:reste\s+[àa]|amex|1\s+5%|3\s+20%|lot\s+liste|cumul\s+disponible|vous\s+avez|total|sous.total|tva|carte|cb\b|especes|monnaie|remise|bon\b|solde|montant|net\b|[àa]\s+payer|reglement|règlement|credit|debit)/i;
+ const datePattern=/\b(\d{2})[\/.-](\d{2})[\/.-](\d{2}|\d{4})\b/;
+ const dateISO=d=>{let y=Number(d[3]);if(y<100)y+=2000;let v=new Date(y,Number(d[2])-1,Number(d[1]));return v.getFullYear()===y&&v.getMonth()===Number(d[2])-1&&v.getDate()===Number(d[1])?`${y}-${d[2]}-${d[1]}`:null};
+ const explicit=rows.find(l=>/date|ticket|leclerc/i.test(l)&&!meta.test(l)&&datePattern.test(l));
+ if(explicit)ticketDate=dateISO(explicit.match(datePattern));
+ const payable=rows.find(l=>/^reste\s+[àa]\s+payer/i.test(l))||rows.find(l=>/net\s+[àa]\s+payer|total\s+[àa]\s+payer/i.test(l));
+ if(payable){let a=payable.match(/(\d+[.,]\d{2})/);if(a)ticketTotal=num(a[1]);}
+ let inFooter=false;
  for(let line of rows){
-  let d=line.match(/\b(\d{2})[\/.-](\d{2})[\/.-](20\d{2})\b/);
-  if(d&&!ticketDate)ticketDate=`${d[3]}-${d[2]}-${d[1]}`;
+  let d=line.match(datePattern);
+  if(d&&!ticketDate&&!meta.test(line)&&!fallbackDate)fallbackDate=dateISO(d);
+  if(/^reste\s+[àa]\s+payer|^amex|^total\s+[àa]\s+payer/i.test(line))inFooter=true;
+  if(inFooter||meta.test(line)){carry='';qty=1;unit=null;continue;}
   let tm=line.match(new RegExp('\\b(?:TOTAL\\s+(?:A\\s+PAYER|NET|TTC)|NET\\s+A\\s+PAYER|A\\s+PAYER)\\s*[:.]?\\s*'+amount,'i'));
-  if(tm)ticketTotal=num(tm[1]);
+  if(tm&&ticketTotal===null)ticketTotal=num(tm[1]);
   if(/^\d+(?:[.,]\d+)?\s*[xX]\s*\d+[.,]\d{2}\s*€?/.test(line)){
    let q=line.match(/^(\d+(?:[.,]\d+)?)\s*[xX]\s*(\d+[.,]\d{2})/);qty=num(q[1]);unit=num(q[2]);
   }
@@ -77,18 +87,25 @@ function parseTicket(){
    continue;
   }
   let name=m[1].replace(/\.{2,}/g,'').trim(),price=num(m[2]);
+  if(meta.test(name)||/^(?:\d+\s+)?(?:TVA|BASE|TAUX|MONTANT)/i.test(name)){carry='';qty=1;unit=null;continue;}
   if(/^(TOTAL|SOUS.TOTAL|TVA|CARTE|CB\b|ESPECES|MONNAIE|REMISE|BON |SOLDE|MONTANT|NET |A PAYER|REGLEMENT|CREDIT|DEBIT)/i.test(name)){carry='';qty=1;unit=null;continue}
   if(/^\d/.test(name)&&carry){name=carry;carry=''}
   else carry='';
   if(name.length<2)continue;
-  pending.push({id:id(),name,price,qty,unit,include:true,product:s.products.find(p=>p.name.toUpperCase()===name.toUpperCase())?.id||''});
+  pending.push({id:id(),name,price,qty,unit,ray:suggestedRay(name),include:true,product:s.products.find(p=>p.name.toUpperCase()===name.toUpperCase())?.id||''});
   qty=1;unit=null;
  }
+ if(!ticketDate)ticketDate=fallbackDate;
  if(!pending.length)return alert('Aucune ligne détectée. Vérifiez le texte extrait du PDF.');
  review();
 }
-function review(){let el=$('review');if(!el)return;el.innerHTML=`<div class="card"><h2>Vérifier avant validation</h2><p class="muted">Corrigez les noms, prix et produits associés. Prix de ligne : total payé pour chaque article. Décochez totaux, TVA et lignes non pertinentes. Saisissez les remises en négatif si vous les incluez.</p>${ticketDate?'Date du ticket : '+ticketDate:''}<p>${pending.length} lignes · Total détecté : ${ticketTotal===null?'non détecté':money(ticketTotal)} · Total sélectionné : ${money(pending.filter(l=>l.include).reduce((a,l)=>a+l.price,0))}</p>${pending.map((l,i)=>`<div class="item"><label><input style="width:auto" type="checkbox" ${l.include?'checked':''} onchange="pending[${i}].include=this.checked"> Inclure</label><input value="${esc(l.name)}" onchange="pending[${i}].name=this.value"><small>Quantité : ${l.qty||1} ${l.unit?' · Prix unitaire : '+money(l.unit):''}</small><input type="number" step=".01" value="${l.price}" onchange="pending[${i}].price=+this.value"><select onchange="pending[${i}].product=this.value"><option value="">Nouveau produit / ligne libre</option>${s.products.map(p=>`<option value="${p.id}" ${l.product===p.id?'selected':''}>${esc(p.name)}</option>`).join('')}</select></div>`).join('')}<button onclick="validateTicket()">Valider le ticket</button></div>`}
-function validateTicket(){let lines=pending.filter(l=>l.include),total=Math.round(lines.reduce((a,l)=>a+l.price,0)*100)/100;if(!lines.length)return alert('Aucune ligne sélectionnée');if(ticketTotal!==null&&Math.abs(ticketTotal-total)>0.01&&!confirm('Attention : total sélectionné '+money(total)+' différent du total détecté '+money(ticketTotal)+'. Enregistrer quand même ?'))return;if(s.receipts.some(r=>r.total===total&&JSON.stringify(r.lines.map(l=>l.name))===JSON.stringify(lines.map(l=>l.name)))&&!confirm('Ticket identique déjà présent. Continuer ?'))return;for(let l of lines){let p=s.products.find(x=>x.id===l.product);if(p&&l.price>=0){p.history.push({date:ticketDate||new Date().toISOString().slice(0,10),old:p.price,price:l.unit||l.price});p.price=l.unit||l.price}}s.receipts.push({id:id(),date:ticketDate||new Date().toISOString().slice(0,10),total,lines});pending=[];save();render()}
+function suggestedRay(name){
+ const n=name.toUpperCase();
+ const rules=[['Fruits et légumes',/CELERI|ORANGE|PDT |POMME DE TERRE|OIGNON|LIME |BANANE|CAROTTE|POIREAU|SALADE/],['Boucherie / Volaille',/JARRET|VEAU|BOEUF|BŒUF|POULET|PORC|DINDE|AGNEAU|STEAK/],['Poissonnerie',/SAUMON|PAVE |POISSON|CREVETTE|THON FRAIS/],['Produits frais',/BEURRE|RACLETTE|YAOURT|LAIT FRAIS|CREME FRAICHE|CRÈME FRAÎCHE/],['Charcuterie / Fromage',/EMMENTAL|JAMBON|SAUCISSON|FROMAGE/],['Boissons',/BIERE|LEFFE|KARMELIET|CREMANT|LUBERON|AOP .*75CL|AOC .*BALLARIN|SODA|JUS DE FRUIT/],['Entretien',/ESSUIE TOUT|ESSUIE-TOUT|LESSIVE|EPONGE|NETTOYANT/],['Épicerie salée',/TOMATE|PZ CONC|SCE CRUD|PATES|PÂTES|RIZ |CONSERVE/],['Surgelés',/SURGELE|SURGELÉ/],['Hygiène / Beauté',/SHAMPOO|DENTIFRICE|SAVON/],['Animalerie',/CROQUETTE/]];
+ for(const [r,re] of rules)if(re.test(n)&&s.rays.includes(r))return r;return s.rays.includes('Divers')?'Divers':s.rays[0];
+}
+function review(){let el=$('review');if(!el)return;el.innerHTML=`<div class="card"><h2>Vérifier avant validation</h2><p class="muted">Corrigez les noms, prix et produits associés. Prix de ligne : total payé pour chaque article. Décochez totaux, TVA et lignes non pertinentes. Saisissez les remises en négatif si vous les incluez.</p>${ticketDate?'Date du ticket : '+ticketDate:''}<label>Date d'achat à vérifier<input type="date" value="${esc(ticketDate||'')}" onchange="ticketDate=this.value||null"></label><p>${pending.length} lignes · Total détecté : ${ticketTotal===null?'non détecté':money(ticketTotal)} · Total sélectionné : ${money(pending.filter(l=>l.include).reduce((a,l)=>a+l.price,0))}</p>${pending.map((l,i)=>`<div class="item"><label><input style="width:auto" type="checkbox" ${l.include?'checked':''} onchange="pending[${i}].include=this.checked"> Inclure</label><input value="${esc(l.name)}" onchange="pending[${i}].name=this.value"><small>Quantité : ${l.qty||1} ${l.unit?' · Prix unitaire : '+money(l.unit):''}</small><input type="number" step=".01" value="${l.price}" onchange="pending[${i}].price=+this.value"><label>Rayon<select onchange="pending[${i}].ray=this.value">${rayOpts(l.ray)}</select></label><select onchange="pending[${i}].product=this.value"><option value="">Nouveau produit / ligne libre</option>${s.products.map(p=>`<option value="${p.id}" ${l.product===p.id?'selected':''}>${esc(p.name)}</option>`).join('')}</select></div>`).join('')}<button onclick="validateTicket()">Valider le ticket</button></div>`}
+function validateTicket(){if(!ticketDate){alert('Renseignez la date d’achat avant validation.');return}if(ticketTotal===null){alert('Montant à payer non détecté. Vérifiez le ticket avant validation.');return}let lines=pending.filter(l=>l.include),total=Math.round(lines.reduce((a,l)=>a+l.price,0)*100)/100;if(!lines.length)return alert('Aucune ligne sélectionnée');if(ticketTotal!==null&&Math.abs(ticketTotal-total)>0.01&&!confirm('Attention : total sélectionné '+money(total)+' différent du total détecté '+money(ticketTotal)+'. Enregistrer quand même ?'))return;if(s.receipts.some(r=>r.total===total&&JSON.stringify(r.lines.map(l=>l.name))===JSON.stringify(lines.map(l=>l.name)))&&!confirm('Ticket identique déjà présent. Continuer ?'))return;for(let l of lines){let p=s.products.find(x=>x.id===l.product);if(!p&&l.price>=0){p={id:id(),name:l.name,brand:'',ray:l.ray||suggestedRay(l.name),aisle:'',price:l.unit||l.price,barcode:'',photo:'',history:[]};s.products.push(p);l.product=p.id;}if(p&&l.price>=0){p.history.push({date:ticketDate||new Date().toISOString().slice(0,10),old:p.price,price:l.unit||l.price});p.price=l.unit||l.price}}s.receipts.push({id:id(),date:ticketDate||new Date().toISOString().slice(0,10),total,lines});pending=[];if(save()){render();alert('Ticket enregistré. Les produits sont disponibles dans Produits et peuvent être ajoutés à la liste de courses.')}}
 function showReceipt(k){let r=s.receipts.find(x=>x.id===k);dialog('Ticket du '+r.date,`<p>${r.lines.map(l=>esc(l.name)+' — '+money(l.price)).join('<br>')}</p><b>${money(r.total)}</b>`,()=>{})}
 function exportData(){let a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(s)],{type:'application/json'}));a.download='mes-courses-sauvegarde.json';a.click();URL.revokeObjectURL(a.href)}
 render();if('serviceWorker'in navigator)navigator.serviceWorker.register('./sw.js').catch(()=>{});
