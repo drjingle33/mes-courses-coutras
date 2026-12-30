@@ -4,7 +4,7 @@ let s={products:[],list:[],receipts:[],rays:defaults,budget:100,monthBudget:400,
 try{Object.assign(s,JSON.parse(localStorage.getItem('courses-coutras')||'{}'))}catch(e){}
 let page='Accueil',edit=null,pending=[],photo='',ocr=null,ticketDate=null,ticketTotal=null;
 const selectedProducts=new Set();
-const APP_VERSION='1.3.1';
+const APP_VERSION='1.3.2';
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const money=n=>(+n||0).toLocaleString('fr-FR',{style:'currency',currency:'EUR'});
 const id=()=>crypto.randomUUID?.()||Date.now()+Math.random()+'';
@@ -121,7 +121,7 @@ function updateMessage(msg){if(page==='Réglages'&&$('updateStatus'))$('updateSt
 function readyWorker(w){updateWorker=w;updateMessage('Nouvelle version téléchargée. Prête à installer.');updateUI();}
 function watchWorker(w){if(!w)return;if(w.state==='installed'&&navigator.serviceWorker.controller)readyWorker(w);w.addEventListener('statechange',()=>{if(w.state==='installed'&&navigator.serviceWorker.controller)readyWorker(w);else if(w.state==='redundant')updateMessage('La nouvelle version n’a pas pu être activée. Réessayez.');});}
 async function registerUpdater(){if(updateRegistration)return updateRegistration;updateRegistration=navigator.serviceWorker.register(workerURL,{scope:new URL(workerScope).pathname,updateViaCache:'none'}).then(r=>{updateReg=r;if(r.waiting&&navigator.serviceWorker.controller)readyWorker(r.waiting);watchWorker(r.installing);r.addEventListener('updatefound',()=>watchWorker(r.installing));return r;}).catch(e=>{updateRegistration=null;throw e;});return updateRegistration;}
-async function checkForUpdate(){if(!('serviceWorker' in navigator)){updateMessage('Mise à jour non disponible dans ce navigateur.');return;}try{updateMessage('Recherche en cours…');const r=updateReg||await registerUpdater();if(!r.active&&!r.installing&&!r.waiting)throw new Error('Service non actif');await r.update();if(r.waiting&&navigator.serviceWorker.controller)readyWorker(r.waiting);else if(r.installing){watchWorker(r.installing);updateMessage('Téléchargement de la mise à jour…');}else updateMessage('Aucune nouvelle version détectée.');}catch(e){updateMessage('Vérification impossible ('+(e.name||'erreur')+'). Réessayez en ligne.');}}
+async function checkForUpdate(){if(!('serviceWorker' in navigator)){updateMessage('Mise à jour non disponible dans ce navigateur.');return;}try{updateMessage('Recherche en cours…');const r=updateReg||await registerUpdater();if(!r)throw new Error('Enregistrement indisponible');await r.update();if(r.waiting&&navigator.serviceWorker.controller)readyWorker(r.waiting);else if(r.installing){watchWorker(r.installing);updateMessage('Téléchargement de la mise à jour…');}else updateMessage('Aucune nouvelle version détectée.');}catch(e){updateMessage('Vérification impossible ('+(e.name||'erreur')+' : '+(e.message||'détail indisponible')+'. Réessayez en ligne.');}}
 function applyUpdate(){if(!updateWorker){checkForUpdate();return;}updateMessage('Installation en cours…');updateWorker.postMessage({type:'SKIP_WAITING'});}
 render();
 if('serviceWorker' in navigator){let reloaded=false;navigator.serviceWorker.addEventListener('controllerchange',()=>{if(!reloaded){reloaded=true;location.reload();}});registerUpdater().catch(()=>{});}
